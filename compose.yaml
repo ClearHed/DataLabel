@@ -1,0 +1,67 @@
+services:
+  broker:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: lab
+      RABBITMQ_DEFAULT_PASS: lab-local-only
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes: ["broker_data:/var/lib/rabbitmq"]
+  dataset:
+    build: .
+    environment: {ROLE: dataset}
+    volumes: ["dataset_data:/data"]
+    healthcheck: &http_health
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  task:
+    build: .
+    environment:
+      ROLE: task
+      DATASET_URL: http://dataset:8000
+      AMQP_URL: amqp://lab:lab-local-only@broker:5672/%2F?heartbeat=60
+    volumes: ["task_data:/data"]
+    depends_on:
+      broker: {condition: service_healthy}
+      dataset: {condition: service_healthy}
+    healthcheck: *http_health
+  categorization:
+    build: .
+    command: ["python", "worker.py"]
+    environment:
+      ROLE: categorization
+      DATASET_URL: http://dataset:8000
+      AMQP_URL: amqp://lab:lab-local-only@broker:5672/%2F?heartbeat=60
+    volumes: ["categorization_data:/data"]
+    depends_on:
+      broker: {condition: service_healthy}
+      dataset: {condition: service_healthy}
+  review:
+    build: .
+    environment: {ROLE: review, DATASET_URL: "http://dataset:8000", TASK_URL: "http://task:8000"}
+    volumes: ["review_data:/data"]
+    depends_on:
+      dataset: {condition: service_healthy}
+      task: {condition: service_healthy}
+    healthcheck: *http_health
+  gateway:
+    image: nginx:alpine
+    ports: ["127.0.0.1:8080:8080"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./index.html:/usr/share/nginx/html/index.html:ro
+    depends_on:
+      dataset: {condition: service_healthy}
+      task: {condition: service_healthy}
+      review: {condition: service_healthy}
+volumes:
+  broker_data: {}
+  dataset_data: {}
+  task_data: {}
+  categorization_data: {}
+  review_data: {}
